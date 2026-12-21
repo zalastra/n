@@ -1,6 +1,7 @@
 const Razorpay = require('razorpay');
 const { getProducts } = require('../lib/products-lib');
 const { originOk, clientIp, rateLimited, bodyTooLarge } = require('../lib/security');
+const { dbConfigured, readAuthCookie, getUserByEmail, pwFingerprint } = require('../lib/auth-lib');
 
 // Fallback catalog (same prices are returned by getProducts() when DB is empty/unconfigured):
 const CATALOG = {
@@ -22,9 +23,19 @@ module.exports = async function handler(req, res) {
   try {
     const { items, customerEmail } = req.body || {};
 
-    if (!customerEmail || String(customerEmail).length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
-      return res.status(400).json({ error: 'Valid customer email is required.' });
-    }
+    // Login compulsory (user order 21 Dec 2026): no guest checkout.
+    // Server-enforced — a valid session cookie for a real account is required,
+    // and the order is always tied to that account's email.
+    const auth = readAuthCookie(req);
+    if (!auth || !auth.email || !dbConfigured())
+      return res.status(401).json({ error: 'Login required to buy. Please log in first.', loginRequired: true });
+    let accountUser = null;
+    try { accountUser = await getUserByEmail(String(auth.email).trim().toLowerCase()); } catch (e) { accountUser = null; }
+    if (!accountUser || auth.pwf !== pwFingerprint(accountUser) || accountUser.email_verified === false)
+      return res.status(401).json({ error: 'Login required to buy. Please log in first.', loginRequired: true });
+    const accountEmail = String(accountUser.email).trim().toLowerCase();
+    if (customerEmail && String(customerEmail).trim().toLowerCase() !== accountEmail)
+      return res.status(400).json({ error: 'Order email must match your logged-in account email.' });
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Cart cannot be empty.' });
@@ -69,7 +80,8 @@ module.exports = async function handler(req, res) {
       payment_capture: 1, // capture immediately; 'authorized'-only payments broke verify
       receipt: `zalastra_${Date.now()}`,
       notes: {
-        customerEmail: String(customerEmail).trim().toLowerCase(),
+        customerEmail: accountEmail,
+        userId: String(accountUser.id || '').slice(0, 64),
         summary: summaryList.join(', ').slice(0, 240),
         itemsJson: JSON.stringify(compactItems)
       }

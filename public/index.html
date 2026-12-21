@@ -352,11 +352,11 @@ h1,h2{letter-spacing:-.01em}
     <div class="p-6 border-t border-zinc-800 bg-obsidian space-y-4">
       <div>
         <label for="customer-email" class="block text-xs uppercase tracking-wider text-zinc-400 mb-2">
-          Delivery Email Address <span class="text-gold">*</span>
+          Account Email <span class="text-gold">*</span>
         </label>
-        <input type="email" id="customer-email" placeholder="founder@company.com" required
+        <input type="email" id="customer-email" placeholder="Login to buy — your account email" readonly required
           class="w-full bg-charcoal border border-zinc-700 focus:border-gold focus:outline-none rounded-lg px-4 py-3 text-sm text-white placeholder-zinc-500" />
-        <p class="text-[11px] text-zinc-400 mt-2 leading-relaxed">No account or login needed to buy. Just enter your email — download link will show on screen and also come to this email.</p>
+        <p class="text-[11px] text-zinc-400 mt-2 leading-relaxed">Login required to buy. Create an account and log in first — your purchase and download will be saved to your account and also emailed to you.</p>
       </div>
 
       <div class="flex items-center justify-between pt-2 border-t border-zinc-800/80">
@@ -365,7 +365,7 @@ h1,h2{letter-spacing:-.01em}
       </div>
 
       <button id="checkout-btn" class="w-full py-4 bg-gold hover:bg-goldHover disabled:opacity-50 text-obsidian font-semibold text-sm tracking-wide rounded-lg transition">
-        Proceed to Pay
+        Login to Buy
       </button>
     </div>
   </aside>
@@ -1047,12 +1047,18 @@ h1,h2{letter-spacing:-.01em}
     })();
 
     async function handleCheckout() {
-      const customerEmail = document.getElementById('customer-email').value.trim();
-      if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
-        showToast('Please enter a valid delivery email.', 'error');
-        document.getElementById('customer-email').focus();
+      // Login compulsory: no guest checkout. Cart stays saved while logging in.
+      if (!currentUser) { try { await refreshMe(); } catch (e) {} }
+      if (!currentUser) {
+        window._pendingCheckout = true;
+        saveCart();
+        closeCart();
+        openAuth();
+        showToast('Login required to buy. Please log in or create an account first.', 'error');
+        try { authMsg('Login required to buy. Your cart is saved — after login you can pay.', false); } catch (e) {}
         return;
       }
+      const customerEmail = currentUser.email;
 
       const purchasedItems = cart.map(c => {
         const p = products.find(prod => prod.id === c.id);
@@ -1082,6 +1088,10 @@ h1,h2{letter-spacing:-.01em}
 
         const orderData = await orderRes.json();
         if (!orderRes.ok) {
+          if (orderRes.status === 401 || orderData.loginRequired) {
+            currentUser = null; updateAccountBtn();
+            window._pendingCheckout = true; saveCart(); closeCart(); openAuth();
+          }
           throw new Error(orderData.error || 'Failed to create payment order.');
         }
 
@@ -1203,7 +1213,9 @@ h1,h2{letter-spacing:-.01em}
       const label = document.getElementById('account-btn-label');
       if (label) label.textContent = currentUser ? (currentUser.name.split(' ')[0] || 'Account') : 'Login';
       const emailInput = document.getElementById('customer-email');
-      if (currentUser && emailInput && !emailInput.value) emailInput.value = currentUser.email;
+      if (emailInput) { emailInput.value = currentUser ? currentUser.email : ''; emailInput.readOnly = true; }
+      const checkoutBtn = document.getElementById('checkout-btn');
+      if (checkoutBtn && !checkoutBtn.disabled) checkoutBtn.textContent = currentUser ? 'Proceed to Pay' : 'Login to Buy';
     }
     function togglePassword(id, btn) {
       const input = document.getElementById(id);
@@ -1281,6 +1293,7 @@ h1,h2{letter-spacing:-.01em}
         if (data.needOtp) { gotoOtp(data.email, 'signup', data.message); return; }
         currentUser = data.user;
         await refreshMe();
+        if (window._pendingCheckout && cart.length) { window._pendingCheckout = false; closeAuth(); openCart(); showToast('Logged in. Now tap Proceed to Pay.', 'info'); return; }
         renderAccount(); showAuth('account');
         authMsg('Logged in successfully.', true);
       } catch (e) { authMsg(e.message, false); }
@@ -1296,6 +1309,7 @@ h1,h2{letter-spacing:-.01em}
         }
         currentUser = data.user;
         await refreshMe();
+        if (window._pendingCheckout && cart.length) { window._pendingCheckout = false; closeAuth(); openCart(); showToast('Logged in. Now tap Proceed to Pay.', 'info'); return; }
         renderAccount(); showAuth('account');
         authMsg(data.message || 'Done.', true);
       } catch (e) { authMsg(e.message, false); }
