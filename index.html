@@ -224,8 +224,19 @@ h1,h2{letter-spacing:-.01em}
 
           <div>
             <label class="block text-xs text-zinc-400 mb-1">Digital Download Link (Google Drive / ZIP / PDF) *</label>
-            <input type="text" id="prod-download" required placeholder="File name in files folder (example: my-pack.zip) or https://drive.google.com/..."
+            <input type="text" id="prod-download" required placeholder="Upload a file below, or paste an https:// link"
               class="w-full bg-obsidian border border-zinc-700 focus:border-gold focus:outline-none rounded-lg px-3.5 py-2.5 text-sm text-white" />
+            <div class="mt-2.5 bg-obsidian border border-zinc-800 rounded-lg p-3 space-y-2.5">
+              <label class="block text-xs text-zinc-300 font-semibold">Or upload the product file here</label>
+              <input type="file" id="prod-file" accept=".zip,.pdf,.html,.txt,.css,.js,.md,.xlsx,.docx"
+                class="w-full text-xs text-zinc-300 file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-zinc-800 file:text-white file:text-xs file:font-semibold" />
+              <button type="button" id="upload-file-btn" onclick="uploadProductFile()"
+                class="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg transition">
+                Upload File
+              </button>
+              <p class="text-[11px] text-zinc-500 leading-relaxed">ZIP, PDF, HTML, TXT, CSS, JS, MD, XLSX or DOCX. Maximum 100 MB per file (free Supabase storage is 1 GB total). The file stays private — only buyers who paid can download it.</p>
+              <p id="upload-status" class="text-xs leading-relaxed hidden"></p>
+            </div>
           </div>
 
           <div>
@@ -657,6 +668,7 @@ h1,h2{letter-spacing:-.01em}
       document.getElementById('prod-price').value = p.price;
       document.getElementById('prod-image').value = p.image;
       document.getElementById('prod-download').value = p.downloadUrl || '';
+      setUploadStatus('', false);
       document.getElementById('prod-desc').value = p.description;
 
       document.getElementById('form-heading').textContent = 'Edit Digital Product';
@@ -675,8 +687,67 @@ h1,h2{letter-spacing:-.01em}
       renderProducts();
     }
 
+    function setUploadStatus(text, ok) {
+      const el = document.getElementById('upload-status');
+      if (!el) return;
+      el.textContent = text || '';
+      el.className = 'text-xs leading-relaxed ' + (text ? (ok ? 'text-emerald-400' : 'text-zinc-400') : 'hidden');
+    }
+
+    async function uploadProductFile() {
+      const input = document.getElementById('prod-file');
+      const btn = document.getElementById('upload-file-btn');
+      const file = input && input.files && input.files[0];
+      if (!file) { setUploadStatus('Pehle file chuno, phir Upload File dabao. (Choose a file first.)', false); return; }
+      if (!/\.(zip|pdf|html|txt|css|js|md|xlsx|docx)$/i.test(file.name)) {
+        setUploadStatus('Ye file type nahi chalega. ZIP, PDF, HTML, TXT, CSS, JS, MD, XLSX ya DOCX do.', false); return;
+      }
+      if (file.size > 100 * 1024 * 1024) { setUploadStatus('File 100 MB se badi hai. Chhoti file do.', false); return; }
+      btn.disabled = true;
+      btn.textContent = 'Uploading...';
+      setUploadStatus('Upload ho raha hai, rukna mat... 0%', false);
+      try {
+        const r = await fetch('/api/admin-upload', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: file.name, size: file.size })
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.ok) throw new Error(data.error || 'Upload could not start.');
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', data.uploadUrl);
+          xhr.setRequestHeader('Content-Type', data.contentType || file.type || 'application/octet-stream');
+          xhr.setRequestHeader('x-upsert', 'false');
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) setUploadStatus('Upload ho raha hai, rukna mat... ' + Math.round(e.loaded * 100 / e.total) + '%', false);
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) return resolve();
+            const body = String(xhr.responseText || '');
+            if (xhr.status === 413 || /too large|file_size|exceeded|payload/i.test(body))
+              return reject(new Error('Supabase ne file size ki wajah se rok diya. File 100 MB se chhoti karo, ya Supabase plan ki per-file limit check karo.'));
+            if (/quota|storage.*full|insufficient/i.test(body))
+              return reject(new Error('Supabase storage bhar gaya hai (free plan me kul 1 GB). Purani files hatao ya plan badhao.'));
+            return reject(new Error('Upload failed (' + xhr.status + '). Try again.'));
+          };
+          xhr.onerror = () => reject(new Error('Upload failed. Internet check karke phir try karo.'));
+          xhr.send(file);
+        });
+        document.getElementById('prod-download').value = data.ref;
+        setUploadStatus('✓ Upload ho gaya: ' + data.filename + ' — ab SAVE PRODUCT dabao, product live ho jayega.', true);
+        showToast('File uploaded. Now click Save Product.');
+      } catch (e) {
+        setUploadStatus(e.message || 'Upload failed. Try again.', false);
+        showToast(e.message || 'Upload failed.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Upload File';
+      }
+    }
+
     function resetProductForm() {
       document.getElementById('product-form').reset();
+      setUploadStatus('', false);
       document.getElementById('edit-product-id').value = '';
       document.getElementById('form-heading').textContent = 'Add New Digital Product';
       document.getElementById('save-prod-btn').textContent = 'Save Product';
