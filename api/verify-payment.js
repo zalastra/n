@@ -3,12 +3,15 @@ const { dbConfigured, insertPurchase, getPurchaseByPaymentId } = require('../lib
 const { itemsWithDownloads, sendReceiptEmail } = require('../lib/delivery');
 const { originOk, bodyTooLarge, rateLimited, clientIp } = require('../lib/security');
 
-async function razorpayGet(path){
+async function razorpayReq(path, options={}){
   const auth = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString('base64');
-  const res = await fetch(`https://api.razorpay.com/v1/${path}`, { headers:{ Authorization:`Basic ${auth}` } });
-  if(!res.ok) throw new Error(`Razorpay check failed (${res.status})`);
-  return res.json();
+  const res = await fetch(`https://api.razorpay.com/v1/${path}`, { ...options,
+    headers:{ Authorization:`Basic ${auth}`, 'Content-Type':'application/json', ...(options.headers||{}) } });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok) throw new Error(`Razorpay check failed (${res.status})${data && data.error && data.error.description ? ': '+data.error.description : ''}`);
+  return data;
 }
+const razorpayGet = (path)=>razorpayReq(path);
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
@@ -31,15 +34,30 @@ module.exports = async function handler(req, res) {
       return res.status(400).json({ error: 'Invalid payment signature. Verification failed.' });
 
     // Never trust client-sent amount/items/email: read the real order + payment from Razorpay.
-    const [order, payment] = await Promise.all([
+    const [order, payment0] = await Promise.all([
       razorpayGet(`orders/${encodeURIComponent(razorpay_order_id)}`),
       razorpayGet(`payments/${encodeURIComponent(razorpay_payment_id)}`),
     ]);
-    if (payment.order_id !== razorpay_order_id || payment.status !== 'captured' || payment.currency !== 'INR' || order.currency !== 'INR')
-      return res.status(400).json({ error: 'Payment is not confirmed yet. Please wait a minute and check My Purchases.' });
+    let payment = payment0;
+    if (payment.order_id !== razorpay_order_id || payment.currency !== 'INR' || order.currency !== 'INR')
+      return res.status(400).json({ error: 'Payment details do not match this order. Do not pay again — email us with your Payment ID.' });
     if (Number(payment.amount) !== Number(order.amount))
-      return res.status(400).json({ error: 'Payment amount does not match the order.' });
-
+      return res.status(400).json({ error: 'Payment amount does not match the order. Do not pay again — email us with your Payment ID.' });
+    // Money deducted but only 'authorized' (auto-capture off / delayed): capture it now
+    // instead of telling the buyer to wait or pay again.
+    if (payment.status === 'authorized') {
+      try {
+        payment = await razorpayReq(`payments/${encodeURIComponent(razorpay_payment_id)}/capture`, {
+          method:'POST', body: JSON.stringify({ amount:Number(payment.amount), currency:'INR' }) });
+      } catch(e) {
+        // Capture may race Razorpay auto-capture; re-read before giving up.
+        payment = await razorpayGet(`payments/${encodeURIComponent(razorpay_payment_id)}`).catch(()=>payment);
+        if (payment.status !== 'captured')
+          return res.status(502).json({ error:'Payment received but capture is pending. Do NOT pay again — tap Retry Verify in a minute.', retryable:true });
+      }
+    }
+    if (payment.status !== 'captured')
+      return res.status(400).json({ error: 'Payment is not confirmed yet. Do NOT pay again — tap Retry Verify in a minute.', retryable:true });
     const notes = order.notes || {};
     if (!notes.itemsJson) return res.status(400).json({ error: 'This payment is not a ZALASTRAA store order.' });
     const customerEmail = String(notes.customerEmail || payment.email || '').trim().toLowerCase();

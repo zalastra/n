@@ -15,6 +15,22 @@ module.exports = async function handler(req, res) {
     if (a.length!==b.length || !crypto.timingSafeEqual(a,b))
       return res.status(401).json({ error:'Invalid webhook signature.' });
     const event = JSON.parse(rawBody.toString('utf8'));
+    if (event.event === 'payment.authorized') {
+      // Capture so payment.captured follows and purchase+receipt happen even
+      // if the buyer's browser never completes verify. Only our store orders.
+      const payment = event.payload.payment && event.payload.payment.entity;
+      const notes = (payment && payment.notes) || {};
+      if (payment && notes.itemsJson && process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
+        try {
+          const auth = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString('base64');
+          const r = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(payment.id)}/capture`, {
+            method:'POST', headers:{ Authorization:`Basic ${auth}`, 'Content-Type':'application/json' },
+            body: JSON.stringify({ amount:Number(payment.amount), currency: payment.currency || 'INR' }) });
+          if (!r.ok) console.error('Webhook capture failed:', r.status);
+        } catch(e){ console.error('Webhook capture error:', e.message); }
+      }
+      return res.status(200).json({ status:'ok' });
+    }
     if (event.event === 'payment.captured') {
       const payment = event.payload.payment && event.payload.payment.entity;
       if (!payment) return res.status(200).json({ status:'ok', ignored:true });

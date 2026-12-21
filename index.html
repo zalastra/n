@@ -356,6 +356,7 @@ h1,h2{letter-spacing:-.01em}
         </label>
         <input type="email" id="customer-email" placeholder="founder@company.com" required
           class="w-full bg-charcoal border border-zinc-700 focus:border-gold focus:outline-none rounded-lg px-4 py-3 text-sm text-white placeholder-zinc-500" />
+        <p class="text-[11px] text-zinc-400 mt-2 leading-relaxed">No account or login needed to buy. Just enter your email — download link will show on screen and also come to this email.</p>
       </div>
 
       <div class="flex items-center justify-between pt-2 border-t border-zinc-800/80">
@@ -440,6 +441,18 @@ h1,h2{letter-spacing:-.01em}
         </div>
         <button onclick="doLogout()" class="w-full py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-semibold text-xs uppercase tracking-wider rounded-lg">Logout</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Payment Verify Pending Modal: money deducted, verify not done yet -->
+  <div id="verify-modal" class="fixed inset-0 bg-black/85 backdrop-blur-md z-[60] hidden items-center justify-center p-4">
+    <div class="bg-charcoal border border-gold/40 rounded-2xl max-w-lg w-full p-8 shadow-2xl text-center">
+      <h3 class="font-display text-2xl font-bold text-white">Payment Received — Verifying</h3>
+      <p class="text-zinc-300 text-sm mt-3 leading-relaxed">Your money is deducted. <b class="text-gold">Do NOT pay again.</b><br>We are confirming your payment and preparing your download.</p>
+      <div id="verify-payment-ref" class="mt-3 text-[11px] font-mono text-zinc-500 break-all"></div>
+      <div id="verify-status" class="mt-4 text-xs text-zinc-400">Checking…</div>
+      <button id="retry-verify-btn" class="mt-6 w-full py-3.5 bg-gold hover:bg-goldHover text-obsidian font-bold text-sm rounded-lg">Retry Verify</button>
+      <button id="close-verify-btn" class="mt-3 w-full py-3 bg-zinc-900 border border-zinc-700 text-zinc-200 font-semibold text-xs rounded-lg">Close (download will also come by email)</button>
     </div>
   </div>
 
@@ -958,6 +971,81 @@ h1,h2{letter-spacing:-.01em}
     }
 
     // ==================== REAL RAZORPAY CHECKOUT FLOW ====================
+    const PENDING_VERIFY_KEY = 'zalastra_pending_verify';
+    let verifyInFlight = false;
+    function savePendingVerify(pending){ try{ sessionStorage.setItem(PENDING_VERIFY_KEY, JSON.stringify(pending)); }catch(e){} }
+    function loadPendingVerify(){ try{ return JSON.parse(sessionStorage.getItem(PENDING_VERIFY_KEY)); }catch(e){ return null; } }
+    function clearPendingVerify(){ try{ sessionStorage.removeItem(PENDING_VERIFY_KEY); }catch(e){} }
+    function showVerifyPanel(pending, statusText){
+      document.getElementById('verify-payment-ref').textContent = 'Payment ID: ' + pending.razorpay_payment_id;
+      if (statusText) document.getElementById('verify-status').textContent = statusText;
+      const m = document.getElementById('verify-modal');
+      m.classList.remove('hidden'); m.classList.add('flex');
+    }
+    function hideVerifyPanel(){
+      const m = document.getElementById('verify-modal');
+      m.classList.add('hidden'); m.classList.remove('flex');
+    }
+    function showSuccess(verifyData, pending){
+      const serverItems = (verifyData.items && verifyData.items.length) ? verifyData.items : (pending.items || []);
+      document.getElementById('success-email').textContent = verifyData.customerEmail || pending.customerEmail || '';
+      document.getElementById('success-payment-ref').textContent = 'Payment ID: ' + pending.razorpay_payment_id;
+      document.getElementById('success-downloads').innerHTML = serverItems.map(item => `
+        <div class="flex items-center justify-between bg-obsidian border border-zinc-800 p-3.5 rounded-xl">
+          <div class="min-w-0 pr-3">
+            <div class="text-sm font-semibold text-white truncate">${esc(item.title)}</div>
+            <div class="text-[11px] text-zinc-500">Qty: ${item.quantity || 1}</div>
+          </div>
+          ${(!item.downloadUrl || item.downloadUrl.includes('example.com') || item.downloadUrl==='https://zalastra.com')
+            ? '<span class="shrink-0 px-3.5 py-2 bg-zinc-800 text-zinc-300 text-xs rounded-lg">Download link sent by email</span>'
+            : `<a href="${esc(item.downloadUrl)}" download class="shrink-0 px-3.5 py-2 bg-gold hover:bg-goldHover text-obsidian font-bold text-xs rounded-lg">Download</a>`}
+        </div>`).join('');
+      cart = []; saveCart(); closeCart(); hideVerifyPanel();
+      const modal = document.getElementById('success-modal');
+      modal.classList.remove('hidden'); modal.classList.add('flex');
+    }
+    // Auto-retry verify with backoff; never asks buyer to pay again.
+    async function verifyWithRetry(pending, maxAttempts){
+      if (verifyInFlight) return false;
+      verifyInFlight = true;
+      const btn = document.getElementById('retry-verify-btn');
+      if (btn) btn.disabled = true;
+      try {
+        let lastError = '';
+        for (let attempt = 1; attempt <= (maxAttempts || 5); attempt++) {
+          showVerifyPanel(pending, attempt === 1 ? 'Verifying your payment…' : ('Still verifying… try ' + attempt + '. Do not pay again.'));
+          try {
+            const res = await fetch('/api/verify-payment', {
+              method:'POST', headers:{ 'Content-Type':'application/json' },
+              body: JSON.stringify({
+                razorpay_order_id: pending.razorpay_order_id,
+                razorpay_payment_id: pending.razorpay_payment_id,
+                razorpay_signature: pending.razorpay_signature,
+                customerEmail: pending.customerEmail, items: pending.items, amount: pending.amount
+              })
+            });
+            const data = await res.json().catch(()=>({}));
+            if (res.ok && data.verified) { clearPendingVerify(); showSuccess(data, pending); return true; }
+            lastError = data.error || 'Verification pending.';
+            if (res.status === 400 && /signature|do not match|amount does not match|not a ZALASTRAA/i.test(lastError)) break; // permanent
+          } catch(e) { lastError = 'Network issue while verifying.'; }
+          if (attempt < (maxAttempts || 5)) await new Promise(r => setTimeout(r, Math.min(2000 * attempt, 8000)));
+        }
+        showVerifyPanel(pending, lastError + ' Tap Retry Verify — do NOT pay again. Download link will also come by email.');
+        return false;
+      } finally { verifyInFlight = false; if (btn) btn.disabled = false; }
+    }
+    document.getElementById('retry-verify-btn').addEventListener('click', () => {
+      const pending = loadPendingVerify();
+      if (pending) verifyWithRetry(pending, 5);
+    });
+    document.getElementById('close-verify-btn').addEventListener('click', hideVerifyPanel);
+    // Reload after payment: resume verification automatically.
+    (function resumePendingVerify(){
+      const pending = loadPendingVerify();
+      if (pending && pending.razorpay_payment_id) setTimeout(() => verifyWithRetry(pending, 5), 600);
+    })();
+
     async function handleCheckout() {
       const customerEmail = document.getElementById('customer-email').value.trim();
       if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
@@ -1008,56 +1096,17 @@ h1,h2{letter-spacing:-.01em}
           prefill: { email: customerEmail },
           theme: { color: '#D4AF37' },
           handler: async function (rzpResponse) {
-            checkoutBtn.textContent = 'Verifying Signature...';
-            try {
-              const verifyRes = await fetch('/api/verify-payment', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  razorpay_order_id: rzpResponse.razorpay_order_id,
-                  razorpay_payment_id: rzpResponse.razorpay_payment_id,
-                  razorpay_signature: rzpResponse.razorpay_signature,
-                  customerEmail,
-                  items: purchasedItems,
-                  amount: orderData.amount
-                })
-              });
-
-              const verifyData = await verifyRes.json();
-              if (!verifyRes.ok || !verifyData.verified) {
-                throw new Error(verifyData.error || 'Payment signature verification failed.');
-              }
-
-              const serverItems = (verifyData.items && verifyData.items.length) ? verifyData.items : purchasedItems;
-
-              // Display Instant Downloads Modal
-              document.getElementById('success-email').textContent = customerEmail;
-              document.getElementById('success-payment-ref').textContent = `Payment ID: ${rzpResponse.razorpay_payment_id}`;
-              document.getElementById('success-downloads').innerHTML = serverItems.map(item => `
-                <div class="flex items-center justify-between bg-obsidian border border-zinc-800 p-3.5 rounded-xl">
-                  <div class="min-w-0 pr-3">
-                    <div class="text-sm font-semibold text-white truncate">${esc(item.title)}</div>
-                    <div class="text-[11px] text-zinc-500">Qty: ${item.quantity}</div>
-                  </div>
-                  ${(!item.downloadUrl || item.downloadUrl.includes('example.com') || item.downloadUrl==='https://zalastra.com')
-                    ? '<span class="shrink-0 px-3.5 py-2 bg-zinc-800 text-zinc-300 text-xs rounded-lg">File will be emailed</span>'
-                    : `<a href="${esc(item.downloadUrl)}" target="_blank" rel="noopener" class="shrink-0 px-3.5 py-2 bg-gold hover:bg-goldHover text-obsidian font-bold text-xs rounded-lg">Download</a>`}
-                </div>
-              `).join('');
-
-              cart = [];
-              saveCart();
-              closeCart();
-
-              const modal = document.getElementById('success-modal');
-              modal.classList.remove('hidden');
-              modal.classList.add('flex');
-            } catch (verifyErr) {
-              showToast(verifyErr.message, 'error');
-            } finally {
-              checkoutBtn.disabled = false;
-              checkoutBtn.textContent = originalText;
-            }
+            checkoutBtn.textContent = 'Verifying…';
+            const pending = {
+              razorpay_order_id: rzpResponse.razorpay_order_id,
+              razorpay_payment_id: rzpResponse.razorpay_payment_id,
+              razorpay_signature: rzpResponse.razorpay_signature,
+              customerEmail, items: purchasedItems, amount: orderData.amount, savedAt: Date.now()
+            };
+            savePendingVerify(pending); // survives reload; prevents paying twice
+            await verifyWithRetry(pending, 5);
+            checkoutBtn.disabled = false;
+            checkoutBtn.textContent = originalText;
           },
           modal: {
             ondismiss: function () {
@@ -1180,7 +1229,7 @@ h1,h2{letter-spacing:-.01em}
           <div class="flex justify-between gap-3"><span class="text-white">${esc((p.items || []).map(i => i.title).join(', ') || 'Digital Purchase')}</span>
           <span class="text-gold">₹${((p.amount_paise || 0) / 100).toLocaleString('en-IN')}</span></div>
           <div class="text-zinc-500 text-[11px] mt-1">${new Date(p.created_at).toLocaleString('en-IN')} · ${esc(p.order_id || '')}</div>
-          <div class="mt-2 flex flex-wrap gap-2">${(p.items || []).map(i => { const prod = (typeof products !== 'undefined' ? products : []).find(x => x.id === i.id || x.title === i.title); const url = (prod && p.status !== 'refunded' && p.status !== 'disputed') ? '/api/download?product=' + encodeURIComponent(prod.id) : ''; return url ? `<a href="${esc(url)}" target="_blank" rel="noopener" class="px-3 py-1.5 bg-gold text-obsidian font-bold text-[11px] rounded-lg">Download ${esc(i.title)}</a>` : ''; }).join('')}</div>
+          <div class="mt-2 flex flex-wrap gap-2">${(p.items || []).map(i => { const prod = (typeof products !== 'undefined' ? products : []).find(x => x.id === i.id || x.title === i.title); const url = (prod && p.status !== 'refunded' && p.status !== 'disputed') ? '/api/download?product=' + encodeURIComponent(prod.id) : ''; return url ? `<a href="${esc(url)}" download class="px-3 py-1.5 bg-gold text-obsidian font-bold text-[11px] rounded-lg">Download ${esc(i.title)}</a>` : ''; }).join('')}</div>
         </div>`).join('')
         : '<p class="text-zinc-500 text-xs">No purchases yet. Your purchases will appear here and downloads will be emailed to you.</p>';
     }

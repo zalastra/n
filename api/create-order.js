@@ -66,6 +66,7 @@ module.exports = async function handler(req, res) {
     const options = {
       amount: Math.round(totalINR * 100), // Paise
       currency: 'INR',
+      payment_capture: 1, // capture immediately; 'authorized'-only payments broke verify
       receipt: `zalastra_${Date.now()}`,
       notes: {
         customerEmail: String(customerEmail).trim().toLowerCase(),
