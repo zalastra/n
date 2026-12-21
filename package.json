@@ -1,0 +1,16 @@
+{
+  "name": "zalastra-digital-store",
+  "version": "1.0.0",
+  "description": "ZALASTRAA - Digital Assets Storefront with Admin Panel & Razorpay Backend",
+  "main": "public/index.html",
+  "scripts": {
+    "dev": "vercel dev"
+  },
+  "dependencies": {
+    "nodemailer": "^7.0.0",
+    "razorpay": "^2.9.6"
+  },
+  "engines": {
+    "node": ">=18.x"
+  }
+}
