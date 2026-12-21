@@ -3,6 +3,7 @@ const path = require('path');
 const { getProducts } = require('../lib/products-lib');
 const { verifyDownload } = require('../lib/security');
 const { dbConfigured, getPurchases, getUserByEmail, readAuthCookie } = require('../lib/auth-lib');
+const { parseRef, createSignedDownload } = require('../lib/storage-lib');
 
 // Paid files are NOT public static files. Access needs either:
 //  (a) a signed expiring token from the receipt email / payment success screen, or
@@ -48,6 +49,13 @@ module.exports = async function handler(req, res){
       return res.status(404).json({ error:'File will be emailed to you. Please contact us if it has not arrived.' });
 
     const url = String(product.downloadUrl).trim();
+    const stored = parseRef(url);
+    if (stored) { // admin-uploaded file in the private Supabase bucket: short-lived signed link, only after the check above
+      const niceName = stored.path.replace(/^\d+-[0-9a-f]{8}-/, '');
+      const signedUrl = await createSignedDownload(stored.path, niceName);
+      res.setHeader('Cache-Control','private, no-store');
+      res.writeHead(302, { Location: signedUrl }); return res.end();
+    }
     if (/^https:\/\//i.test(url)) { // admin-set external file (e.g. Drive): redirect only after the check above
       res.setHeader('Cache-Control','private, no-store');
       res.writeHead(302, { Location: url }); return res.end();
